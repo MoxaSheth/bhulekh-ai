@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Bhulekh AI — Land Record Digitization & Spatial Validation</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen flex flex-col">
+  <!-- Top Navbar -->
+  <header class="border-b border-slate-800 bg-slate-900/90 px-6 py-4 flex items-center justify-between">
+    <div class="flex items-center gap-3">
+      <div class="h-9 w-9 rounded-lg bg-emerald-500/20 border border-emerald-500/40 flex items-center justify-center text-emerald-400 font-bold">
+        B
+      </div>
+      <div>
+        <h1 class="text-lg font-semibold tracking-tight text-white">Bhulekh AI</h1>
+        <p class="text-xs text-slate-400">Multi-Lingual OCR &amp; PostGIS Spatial Land Record Verification</p>
+      </div>
+    </div>
+    <div class="flex items-center gap-4 text-xs">
+      <span id="dbStatusBadge" class="px-3 py-1 rounded-full bg-slate-800 text-slate-300 border border-slate-700">
+        Checking PostGIS...
+      </span>
+      <a href="/api/records/export-excel" class="px-3 py-1.5 rounded-lg bg-emerald-600/20 text-emerald-300 border border-emerald-500/40 hover:bg-emerald-600/30 font-medium transition">
+        Download Excel (.xlsx)
+      </a>
+      <a href="/docs" target="_blank" class="text-emerald-400 hover:underline">API Docs &rarr;</a>
+    </div>
+  </header>
+
+  <!-- Main Workspace -->
+  <main class="flex-1 grid grid-cols-1 lg:grid-cols-12 gap-6 p-6 max-w-7xl w-full mx-auto">
+    <!-- Left Column: Document Scan & Verification Form -->
+    <section class="lg:col-span-5 flex flex-col gap-5">
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-lg">
+        <h2 class="text-base font-semibold text-white mb-1">1. Scan &amp; Verify Land Record</h2>
+        <p class="text-xs text-slate-400 mb-4">Upload a 7/12 Utara, Khatauni, or Property Card (PDF, PNG, JPG) to extract fields, cross-check PostGIS boundaries, and log to Excel.</p>
+
+        <form id="scanForm" class="space-y-4">
+          <div>
+            <label class="block text-xs font-medium text-slate-300 mb-1">Land Record Document (PDF or Image) *</label>
+            <input type="file" id="docFile" accept="image/*,.pdf,application/pdf" required
+              class="block w-full text-xs text-slate-300 file:mr-3 file:py-2 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-emerald-600 file:text-white hover:file:bg-emerald-500 bg-slate-950 border border-slate-800 rounded-lg cursor-pointer" />
+          </div>
+
+          <div class="grid grid-cols-2 gap-3">
+            <div>
+              <label class="block text-xs font-medium text-slate-300 mb-1">Document Type</label>
+              <select id="docType" class="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-white">
+                <option value="7/12 Utara">7/12 Utara (Gujarat)</option>
+                <option value="8A Khata">8A Khata</option>
+                <option value="Khatauni">Khatauni (Hindi)</option>
+                <option value="Property Card">Property Card</option>
+              </select>
+            </div>
+            <div>
+              <label class="block text-xs font-medium text-slate-300 mb-1">Script / Language</label>
+              <select id="langCode" class="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-white">
+                <option value="gu">Gujarati (ગુજરાતી)</option>
+                <option value="hi">Hindi (हिन्दी)</option>
+                <option value="en">English</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="border-t border-slate-800 pt-3">
+            <p class="text-[11px] text-slate-400 mb-2">Optional Overrides (if testing with a sample image without printed text):</p>
+            <div class="grid grid-cols-2 gap-3">
+              <div>
+                <label class="block text-xs text-slate-400 mb-1">Survey No. (e.g. 104/A)</label>
+                <input type="text" id="surveyOverride" placeholder="Auto-detect from OCR"
+                  class="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-1.5 text-xs text-white placeholder-slate-600" />
+              </div>
+              <div>
+                <label class="block text-xs text-slate-400 mb-1">Area in Sq.m (Optional)</label>
+                <input type="number" step="0.01" id="areaOverride" placeholder="Auto-detect"
+                  class="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-1.5 text-xs text-white placeholder-slate-600" />
+              </div>
+            </div>
+          </div>
+
+          <button type="submit" id="submitBtn"
+            class="w-full py-2.5 px-4 rounded-lg bg-emerald-600 hover:bg-emerald-500 font-semibold text-sm text-white transition shadow">
+            Run OCR &amp; Spatial Validation
+          </button>
+        </form>
+      </div>
+
+      <!-- Verification Output Card -->
+      <div id="resultCard" class="hidden bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-lg space-y-3">
+        <div class="flex items-center justify-between">
+          <h3 class="text-sm font-semibold text-white">Verification Report</h3>
+          <span id="statusPill" class="px-2.5 py-0.5 rounded-full text-xs font-semibold"></span>
+        </div>
+
+        <div class="grid grid-cols-2 gap-2 text-xs bg-slate-950 p-3 rounded-lg border border-slate-800">
+          <div><span class="text-slate-400">Survey No:</span> <strong id="resSurvey" class="text-white"></strong></div>
+          <div><span class="text-slate-400">Village:</span> <strong id="resVillage" class="text-white"></strong></div>
+          <div><span class="text-slate-400">Owner:</span> <strong id="resOwner" class="text-white"></strong></div>
+          <div><span class="text-slate-400">OCR Confidence:</span> <strong id="resConf" class="text-white"></strong></div>
+          <div><span class="text-slate-400">Document Area:</span> <strong id="resOcrArea" class="text-emerald-400"></strong></div>
+          <div><span class="text-slate-400">PostGIS Area:</span> <strong id="resGisArea" class="text-sky-400"></strong></div>
+          <div><span class="text-slate-400">Discrepancy:</span> <strong id="resDiff" class="text-white"></strong></div>
+          <div><span class="text-slate-400">Overlap Flag:</span> <strong id="resOverlap" class="text-white"></strong></div>
+        </div>
+
+        <p id="resRemarks" class="text-xs text-slate-300"></p>
+
+        <div class="flex items-center justify-between pt-1">
+          <span class="text-[11px] text-emerald-400">Saved to PostgreSQL &amp; Excel sheet</span>
+          <a href="/api/records/export-excel" class="text-xs font-semibold text-emerald-400 hover:underline">
+            Download Updated .xlsx &darr;
+          </a>
+        </div>
+
+        <div>
+          <p class="text-[11px] font-medium text-slate-400 mb-1">Raw OCR Extracted Lines:</p>
+          <pre id="resRawLines" class="text-[11px] bg-slate-950 border border-slate-800 rounded-lg p-2.5 text-slate-300 max-h-28 overflow-y-auto whitespace-pre-wrap"></pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- Right Column: Interactive GIS Map -->
+    <section class="lg:col-span-7 flex flex-col bg-slate-900 border border-slate-800 rounded-xl overflow-hidden shadow-lg min-h-[520px]">
+      <div class="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between">
+        <div>
+          <h2 class="text-base font-semibold text-white">2. Village Cadastral GIS Map (PostGIS SRID 4326)</h2>
+          <p class="text-xs text-slate-400">Click any parcel polygon to inspect official vs. geodesic area</p>
+        </div>
+        <div class="flex items-center gap-3 text-[11px]">
+          <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-emerald-500 inline-block"></span> Verified</span>
+          <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-rose-500 inline-block"></span> Flagged</span>
+          <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-sky-500 inline-block"></span> Unverified</span>
+        </div>
+      </div>
+      <div id="map" class="flex-1 w-full z-0"></div>
+    </section>
+  </main>
+
+  <script>
+    // Initialize Leaflet Map centered on Anand, Gujarat sample parcel
+    const map = L.map("map").setView([22.5645, 72.9285], 17);
+    L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      maxZoom: 20,
+      attribution: "&copy; OpenStreetMap contributors"
+    }).addTo(map);
+
+    let parcelLayer = null;
+
+    function getStatusColor(status) {
+      if (status === "VERIFIED") return "#10b981";
+      if (status === "AREA_MISMATCH" || status === "OVERLAP_FLAGGED") return "#f43f5e";
+      return "#0ea5e9";
+    }
+
+    async function checkHealth() {
+      try {
+        const res = await fetch("/health");
+        const data = await res.json();
+        const badge = document.getElementById("dbStatusBadge");
+        badge.textContent = "PostGIS Connected (" + data.postgis_version.split(" ")[0] + ")";
+        badge.className = "px-3 py-1 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30";
+      } catch (e) {
+        document.getElementById("dbStatusBadge").textContent = "Backend Offline";
+      }
+    }
+
+    async function loadParcels() {
+      const res = await fetch("/api/parcels/");
+      const geojson = await res.json();
+
+      if (parcelLayer) {
+        map.removeLayer(parcelLayer);
+      }
+
+      parcelLayer = L.geoJSON(geojson, {
+        style: (feature) => {
+          const color = getStatusColor(feature.properties.latest_status);
+          return { color: color, weight: 3, fillColor: color, fillOpacity: 0.3 };
+        },
+        onEachFeature: (feature, layer) => {
+          const p = feature.properties;
+          layer.bindPopup(`
+            <div style="font-family: sans-serif; font-size: 12px; color: #0f172a;">
+              <strong>Survey No: ${p.survey_number}</strong> (${p.village_code})<br/>
+              Taluka/Dist: ${p.taluka || "-"}, ${p.district || "-"}<br/>
+              Official Area: ${p.official_area_sqm} sq.m<br/>
+              PostGIS Area: ${p.gis_area_sqm} sq.m<br/>
+              Status: <strong>${p.latest_status}</strong>
+            </div>
+          `);
+        }
+      }).addTo(map);
+
+      if (geojson.features.length > 0) {
+        map.fitBounds(parcelLayer.getBounds(), { padding: [40, 40] });
+      }
+    }
+
+    document.getElementById("scanForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const btn = document.getElementById("submitBtn");
+      const fileInput = document.getElementById("docFile");
+      if (!fileInput.files.length) return;
+
+      btn.disabled = true;
+      btn.textContent = "Scanning Document & Validating Geometry...";
+
+      const formData = new FormData();
+      formData.append("file", fileInput.files[0]);
+      formData.append("document_type", document.getElementById("docType").value);
+      formData.append("language_code", document.getElementById("langCode").value);
+
+      const sOverride = document.getElementById("surveyOverride").value.trim();
+      const aOverride = document.getElementById("areaOverride").value.trim();
+      if (sOverride) formData.append("survey_number_override", sOverride);
+      if (aOverride) formData.append("ocr_area_override", aOverride);
+
+      try {
+        const res = await fetch("/api/records/scan-and-verify", {
+          method: "POST",
+          body: formData
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          alert("Verification Error: " + (data.detail || "Unknown error"));
+          return;
+        }
+
+        // Populate Report Card
+        document.getElementById("resultCard").classList.remove("hidden");
+        document.getElementById("resSurvey").textContent = data.survey_number;
+        document.getElementById("resVillage").textContent = data.village_code;
+        document.getElementById("resOwner").textContent = data.owner_name;
+        document.getElementById("resConf").textContent = data.ocr_confidence + "%";
+        document.getElementById("resOcrArea").textContent = data.ocr_area_sqm + " sq.m";
+        document.getElementById("resGisArea").textContent = data.gis_computed_area_sqm + " sq.m";
+        document.getElementById("resDiff").textContent = data.area_discrepancy_pct + "%";
+        document.getElementById("resOverlap").textContent = data.has_boundary_overlap ? "YES (Flagged)" : "No";
+        document.getElementById("resRemarks").textContent = data.remarks;
+        document.getElementById("resRawLines").textContent =
+          data.extracted_lines.length ? data.extracted_lines.join("\n") : "(No text lines detected; used manual override values)";
+
+        const pill = document.getElementById("statusPill");
+        pill.textContent = data.validation_status;
+        if (data.validation_status === "VERIFIED") {
+          pill.className = "px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-500/20 text-emerald-400 border border-emerald-500/40";
+        } else {
+          pill.className = "px-2.5 py-0.5 rounded-full text-xs font-semibold bg-rose-500/20 text-rose-400 border border-rose-500/40";
+        }
+
+        await loadParcels();
+      } catch (err) {
+        alert("Network error connecting to FastAPI backend.");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Run OCR & Spatial Validation";
+      }
+    });
+
+    checkHealth();
+    loadParcels();
+  </script>
+</body>
+</html>
