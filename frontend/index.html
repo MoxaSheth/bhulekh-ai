@@ -24,6 +24,9 @@
       <span id="dbStatusBadge" class="px-3 py-1 rounded-full bg-slate-800 text-slate-300 border border-slate-700">
         Checking PostGIS...
       </span>
+      <a href="/api/records/export-excel" class="px-3 py-1.5 rounded-lg bg-emerald-600/20 text-emerald-300 border border-emerald-500/40 hover:bg-emerald-600/30 font-medium transition">
+        Download Excel (.xlsx)
+      </a>
       <a href="/docs" target="_blank" class="text-emerald-400 hover:underline">API Docs &rarr;</a>
     </div>
   </header>
@@ -34,12 +37,12 @@
     <section class="lg:col-span-5 flex flex-col gap-5">
       <div class="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-lg">
         <h2 class="text-base font-semibold text-white mb-1">1. Scan &amp; Verify Land Record</h2>
-        <p class="text-xs text-slate-400 mb-4">Upload a 7/12 Utara, Khatauni, or Property Card image/PDF to extract fields and cross-check PostGIS boundaries.</p>
+        <p class="text-xs text-slate-400 mb-4">Upload a 7/12 Utara, Khatauni, or Property Card (PDF, PNG, JPG) to extract fields, cross-check PostGIS boundaries, and log to Excel.</p>
 
         <form id="scanForm" class="space-y-4">
           <div>
-            <label class="block text-xs font-medium text-slate-300 mb-1">Land Record Document Image / PDF *</label>
-            <input type="file" id="docFile" accept="image/*,.pdf" required
+            <label class="block text-xs font-medium text-slate-300 mb-1">Land Record Document (PDF or Image) *</label>
+            <input type="file" id="docFile" accept="image/*,.pdf,application/pdf" required
               class="block w-full text-xs text-slate-300 file:mr-3 file:py-2 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-emerald-600 file:text-white hover:file:bg-emerald-500 bg-slate-950 border border-slate-800 rounded-lg cursor-pointer" />
           </div>
 
@@ -106,42 +109,16 @@
 
         <p id="resRemarks" class="text-xs text-slate-300"></p>
 
+        <div class="flex items-center justify-between pt-1">
+          <span class="text-[11px] text-emerald-400">Saved to PostgreSQL &amp; Excel sheet</span>
+          <a href="/api/records/export-excel" class="text-xs font-semibold text-emerald-400 hover:underline">
+            Download Updated .xlsx &darr;
+          </a>
+        </div>
+
         <div>
           <p class="text-[11px] font-medium text-slate-400 mb-1">Raw OCR Extracted Lines:</p>
           <pre id="resRawLines" class="text-[11px] bg-slate-950 border border-slate-800 rounded-lg p-2.5 text-slate-300 max-h-28 overflow-y-auto whitespace-pre-wrap"></pre>
-        </div>
-
-        <a href="/api/records/export-excel" target="_blank"
-          class="block w-full text-center py-2 px-4 rounded-lg bg-sky-600 hover:bg-sky-500 font-semibold text-xs text-white transition">
-          Download Verified Excel (.xlsx)
-        </a>
-      </div>
-
-      <!-- Live Camera Scan Trigger -->
-      <div class="flex gap-2.5 flex-wrap">
-        <button type="button" id="openCameraBtn" onclick="startCamera()"
-          class="px-4 py-2.5 bg-teal-700 hover:bg-teal-600 text-white rounded-lg cursor-pointer font-semibold text-xs transition">
-          Scan Physical Document
-        </button>
-        <a href="/api/records/export-excel" target="_blank"
-          class="px-4 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-lg font-semibold text-xs transition">
-          Export Excel (.xlsx)
-        </a>
-      </div>
-
-      <!-- Camera Viewfinder Panel -->
-      <div id="cameraPanel" class="hidden p-4 border-2 border-dashed border-teal-700 rounded-xl bg-slate-900 text-center">
-        <video id="cameraVideo" autoplay playsinline class="w-full max-w-[520px] mx-auto rounded-lg bg-black"></video>
-        <canvas id="cameraCanvas" class="hidden"></canvas>
-        <div class="mt-3 flex justify-center gap-2.5">
-          <button type="button" onclick="captureAndScan()"
-            class="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg cursor-pointer font-semibold text-xs">
-            Capture &amp; Detect
-          </button>
-          <button type="button" onclick="stopCamera()"
-            class="px-4 py-2 bg-rose-600 hover:bg-rose-500 text-white rounded-lg cursor-pointer text-xs">
-            Close Camera
-          </button>
         </div>
       </div>
     </section>
@@ -184,8 +161,7 @@
         const res = await fetch("/health");
         const data = await res.json();
         const badge = document.getElementById("dbStatusBadge");
-        const version = data.postgis_version ? data.postgis_version.split(" ")[0] : "OK";
-        badge.textContent = "PostGIS Connected (" + version + ")";
+        badge.textContent = "PostGIS Connected (" + data.postgis_version.split(" ")[0] + ")";
         badge.className = "px-3 py-1 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30";
       } catch (e) {
         document.getElementById("dbStatusBadge").textContent = "Backend Offline";
@@ -219,7 +195,7 @@
         }
       }).addTo(map);
 
-      if (geojson.features && geojson.features.length > 0) {
+      if (geojson.features.length > 0) {
         map.fitBounds(parcelLayer.getBounds(), { padding: [40, 40] });
       }
     }
@@ -266,9 +242,7 @@
         document.getElementById("resOverlap").textContent = data.has_boundary_overlap ? "YES (Flagged)" : "No";
         document.getElementById("resRemarks").textContent = data.remarks;
         document.getElementById("resRawLines").textContent =
-          data.extracted_lines && data.extracted_lines.length
-            ? data.extracted_lines.join("\n")
-            : "(No text lines detected; used manual override values)";
+          data.extracted_lines.length ? data.extracted_lines.join("\n") : "(No text lines detected; used manual override values)";
 
         const pill = document.getElementById("statusPill");
         pill.textContent = data.validation_status;
@@ -286,73 +260,6 @@
         btn.textContent = "Run OCR & Spatial Validation";
       }
     });
-
-    let cameraStream = null;
-
-    async function startCamera() {
-      const panel = document.getElementById("cameraPanel");
-      const video = document.getElementById("cameraVideo");
-      try {
-        cameraStream = await navigator.mediaDevices.getUserMedia({
-          video: {
-            facingMode: { ideal: "environment" },
-            width: { ideal: 1920 },
-            height: { ideal: 1080 }
-          },
-          audio: false
-        });
-        video.srcObject = cameraStream;
-        panel.classList.remove("hidden");
-      } catch (err) {
-        alert("Camera access denied or unavailable. Please allow camera permissions over HTTPS or localhost.");
-        console.error(err);
-      }
-    }
-
-    function stopCamera() {
-      if (cameraStream) {
-        cameraStream.getTracks().forEach(track => track.stop());
-        cameraStream = null;
-      }
-      document.getElementById("cameraPanel").classList.add("hidden");
-    }
-
-    function captureAndScan() {
-      const video = document.getElementById("cameraVideo");
-      const canvas = document.getElementById("cameraCanvas");
-      if (!video.videoWidth) return;
-
-      canvas.width = video.videoWidth;
-      canvas.height = video.videoHeight;
-      const ctx = canvas.getContext("2d");
-
-      ctx.filter = "contrast(1.15) brightness(1.03)";
-      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-
-      canvas.toBlob((blob) => {
-        stopCamera();
-        if (!blob) {
-          alert("Could not capture image from camera.");
-          return;
-        }
-
-        const capturedFile = new File([blob], `camera_scan_${Date.now()}.jpg`, {
-          type: "image/jpeg"
-        });
-
-        const fileInput = document.getElementById("docFile");
-        const dt = new DataTransfer();
-        dt.items.add(capturedFile);
-        fileInput.files = dt.files;
-
-        const form = document.getElementById("scanForm");
-        if (form.requestSubmit) {
-          form.requestSubmit();
-        } else {
-          form.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
-        }
-      }, "image/jpeg", 0.95);
-    }
 
     checkHealth();
     loadParcels();
