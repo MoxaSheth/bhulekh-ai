@@ -26,6 +26,7 @@ pyclipper==1.4.0
 pydantic==2.14.4
 pydantic-settings==2.7.0
 pydantic_core==2.50.5
+pytesseract==0.3.13
 pypdfium2==5.15.2
 python-dotenv==1.2.4
 python-multipart==0.0.20

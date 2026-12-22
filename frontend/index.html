@@ -426,9 +426,9 @@
           },
           audio: false
         });
+        panel.classList.remove("hidden");   // iOS Safari needs the video visible before play()
         video.srcObject = cameraStream;
         await video.play();
-        panel.classList.remove("hidden");
         document.getElementById("toggleCameraLabel").textContent = "Close Camera";
       } catch (err) {
         showToast("Camera permission denied or camera unavailable.", "error");
@@ -505,8 +505,11 @@
       formData.append("document_type", document.getElementById("docType").value);
       formData.append("language_code", document.getElementById("langCode").value);
 
-      const sVal = overrides ? overrides.survey : document.getElementById("surveyOverride").value.trim();
-      const aVal = overrides ? overrides.area : document.getElementById("areaOverride").value.trim();
+      // Typed overrides belong to one document, so ignore them for multi-file batches
+      const single = queuedFiles.length === 1;
+      const sVal = overrides ? overrides.survey : single ? document.getElementById("surveyOverride").value.trim() : "";
+      const aVal = overrides ? overrides.area : single ? document.getElementById("areaOverride").value.trim() : "";
+      if (overrides && overrides.owner) formData.append("owner_name_override", overrides.owner);
       if (sVal) formData.append("survey_number_override", sVal);
       if (aVal) formData.append("ocr_area_override", aVal);
 
@@ -520,7 +523,7 @@
       try {
         data = JSON.parse(rawText);
       } catch {
-        throw new Error(`Server returned HTTP ${res.status} (non-JSON). If this is a PDF on Render Free Tier, check Logs for Out-Of-Memory.`);
+        throw new Error(`Server error (HTTP ${res.status}). Open the Render logs to see the cause.`);
       }
 
       if (!res.ok) {
@@ -538,7 +541,7 @@
       document.getElementById("resVillage").textContent = data.village_code || "-";
       document.getElementById("editOwner").value = data.owner_name || "";
       document.getElementById("resConf").textContent = (data.ocr_confidence ?? 0) + "%";
-      document.getElementById("editOcrArea").value = data.ocr_area_sqm ?? "";
+      document.getElementById("editOcrArea").value = data.ocr_area_sqm || "";
       document.getElementById("resGisArea").textContent = (data.gis_computed_area_sqm ?? "-") + " sq.m";
       document.getElementById("resDiff").textContent = (data.area_discrepancy_pct ?? 0) + "%";
       document.getElementById("resOverlap").textContent = data.has_boundary_overlap ? "YES (Flagged)" : "No";
@@ -567,6 +570,7 @@
       try {
         await processSingleFile(lastProcessedFile, {
           survey: document.getElementById("editSurvey").value.trim(),
+          owner: document.getElementById("editOwner").value.trim(),
           area: document.getElementById("editOcrArea").value.trim()
         });
         await loadParcels();

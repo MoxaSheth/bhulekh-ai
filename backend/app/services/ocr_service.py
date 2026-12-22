@@ -1,11 +1,28 @@
 import io
 import re
 from typing import Dict, Any, List, Optional, Tuple
-from PIL import Image
-from rapidocr import RapidOCR
+from PIL import Image, ImageOps
 import pypdfium2 as pdfium
 
-ocr_engine = RapidOCR()
+try:
+    import pytesseract
+except ImportError:
+    pytesseract = None
+
+# Tesseract reads Gujarati and Hindi; RapidOCR's default model does not.
+TESS_LANGS = {"gu": ("guj", "eng"), "hi": ("hin", "eng"), "en": ("eng",)}
+MAX_SIDE = 2200      # keeps memory low on small servers
+MAX_PDF_PAGES = 3
+
+# Gujarati and Devanagari digits -> 0-9
+DIGITS = str.maketrans("૦૧૨૩૪૫૬૭૮૯०१२३४५६७८९", "01234567890123456789")
+LETTERS = r"[A-Za-z\u0900-\u097F\u0A80-\u0AFF]{2,}"
+SURVEY_VALUE = (
+    r"^(?=.*\d)[0-9A-Za-z\u0900-\u097F\u0A80-\u0AFF]+"
+    r"(?:[/\-][0-9A-Za-z\u0900-\u097F\u0A80-\u0AFF]+)*$"
+)
+
+_rapid_engine = None
 
 LABEL_NOISE = re.compile(
     r"^(?:district|taluka|tehsil|ward|village(?:\s*code\s*/\s*name)?|survey\s*(?:no|number)?|"
@@ -38,7 +55,7 @@ def _find_value_spatial(
     for idx, item in enumerate(items):
         txt = item["text"].strip()
 
-        inline = re.search(rf"(?:{label_regex})[^:\-\n]*[:\-]\s*(.+)$", txt, re.IGNORECASE)
+        inline = re.search(rf"(?:{label_regex})[^:\-\n\d]*[:\-]\s*(.+)$", txt, re.IGNORECASE)
         if inline:
             val = _clean_text(inline.group(1))
             if not _is_noise(val):
@@ -82,13 +99,23 @@ def _find_value_sequential(
     for idx, line in enumerate(lines):
         txt = line.strip()
 
-        inline = re.search(rf"(?:{label_regex})[^:\-\n]*[:\-]\s*(.+)$", txt, re.IGNORECASE)
+        inline = re.search(rf"(?:{label_regex})[^:\-\n\d]*[:\-]\s*(.+)$", txt, re.IGNORECASE)
         if inline:
             val = _clean_text(inline.group(1))
             if not _is_noise(val) and (not value_validator or re.search(value_validator, val, re.IGNORECASE)):
                 return val
 
-        if pat.search(txt):
+        found = pat.search(txt)
+        if found:
+            rest = _clean_text(txt[found.end():]).lstrip(". ")
+            if rest and value_validator in (SURVEY_VALUE, r"\d"):
+                if value_validator == SURVEY_VALUE:
+                    rest = rest.split()[0]
+                elif not rest[0].isdigit():
+                    rest = ""
+                if rest and re.search(value_validator, rest):
+                    return rest
+
             for offset in range(1, 5):
                 if idx + offset < len(lines):
                     cand = _clean_text(lines[idx + offset])
@@ -114,7 +141,7 @@ def _parse_area_string(text: str) -> Optional[float]:
     """Parses Ha-Are-Sq.m (e.g. 1-02-50) or explicit units (sq.m, guntha, vigha, acre) into Sq.m."""
     # 1. Explicit sq.m / guntha / vigha / acre
     unit_match = re.search(
-        r"(\d+(?:\.\d+)?)\s*(sq\.?\s*m|sqm|ચો\.મી|guntha|ગુંઠા|vigha|વીઘા|acre|એકર)",
+        r"(\d+(?:\.\d+)?)\s*(sq\.?\s*m|sqm|ચો\.\s*મી|चौ\.\s*मी|वर्ग\s*मीटर|guntha|ગુંઠા|vigha|વીઘા|acre|એકર)",
         text,
         re.IGNORECASE,
     )
@@ -143,6 +170,7 @@ def _parse_area_string(text: str) -> Optional[float]:
 
 
 def parse_land_fields(items: List[Dict[str, Any]]) -> Dict[str, Any]:
+    items = [{**it, "text": it["text"].translate(DIGITS)} for it in items]
     lines = [it["text"].strip() for it in items if it["text"].strip()]
     full_text = "\n".join(lines)
 
@@ -151,7 +179,7 @@ def parse_land_fields(items: List[Dict[str, Any]]) -> Dict[str, Any]:
         items,
         lines,
         r"Survey\s*(?:Number|No\.?)?|Khasra\s*(?:Number|No\.?)?|સર્વે\s*નંબર|સર્વે\s*નં\.?|ખસરા|खसरा",
-        r"^[0-9A-Za-z]+(?:/[0-9A-Za-z\-]+)?$",
+        SURVEY_VALUE,
     )
     if not survey_number:
         for line in lines:
@@ -168,22 +196,22 @@ def parse_land_fields(items: List[Dict[str, Any]]) -> Dict[str, Any]:
             items,
             lines,
             r"Owner\s*Name|Occupant\s*/\s*Owner\s*Name|Occupant|Owner|Khatedar|ખાતેદારનું\s*નામ|ખાતેદાર|માલિક|खातेदार",
-            r"[A-Za-z]{2,}",
+            LETTERS,
         )
-        or "Unknown Owner"
+        or None
     )
 
     # 3. District, Taluka/Tehsil, Village Code
     district = (
-        _extract_field(items, lines, r"District|જિલ્લો|जिला", r"[A-Za-z]{2,}")
+        _extract_field(items, lines, r"District|જિલ્લો|जिला", LETTERS)
         or "Anand"
     )
     taluka = (
-        _extract_field(items, lines, r"Taluka|Tehsil|Ward|તાલુકો|तहसील", r"[A-Za-z]{2,}")
+        _extract_field(items, lines, r"Taluka|Tehsil|Ward|તાલુકો|तहसील", LETTERS)
         or district
     )
     village_raw = (
-        _extract_field(items, lines, r"Village|ગામ|ग्राम", r"[A-Za-z0-9\-]{2,}")
+        _extract_field(items, lines, r"Village|ગામ|ग्राम", r"[A-Za-z0-9\u0900-\u097F\u0A80-\u0AFF\-]{2,}")
         or "AUTO-GIS-01"
     )
     code_match = re.search(r"\b([A-Z]{2}-[A-Z]{2,4}-\d{1,4})\b", village_raw)
@@ -219,79 +247,139 @@ def parse_land_fields(items: List[Dict[str, Any]]) -> Dict[str, Any]:
     }
 
 
-def extract_document_data(file_bytes: bytes, filename: str = "") -> Dict[str, Any]:
-    is_pdf = filename.lower().endswith(".pdf") or file_bytes[:4] == b"%PDF"
+def _tesseract_languages(language_code: str) -> Optional[str]:
+    """Returns e.g. 'guj+eng' if Tesseract and those language packs are installed."""
+    if pytesseract is None:
+        return None
+    wanted = TESS_LANGS.get(language_code, ("eng",))
+    try:
+        installed = set(pytesseract.get_languages(config=""))
+    except Exception:
+        return None
+    return "+".join(wanted) if set(wanted) <= installed else None
+
+
+def _prepare_image(img: Image.Image) -> Image.Image:
+    img = ImageOps.exif_transpose(img).convert("RGB")   # fixes sideways phone photos
+    longest = max(img.size)
+    if longest > MAX_SIDE or longest < 1500:
+        scale = (MAX_SIDE if longest > MAX_SIDE else 1500) / longest
+        img = img.resize((round(img.width * scale), round(img.height * scale)), Image.LANCZOS)
+    return img
+
+
+def _run_tesseract(img: Image.Image, langs: str):
+    data = pytesseract.image_to_data(
+        ImageOps.grayscale(img), lang=langs, config="--psm 3",
+        timeout=60, output_type=pytesseract.Output.DICT,
+    )
+    rows: Dict[tuple, list] = {}
+    for i, word in enumerate(data["text"]):
+        conf = float(data["conf"][i])
+        if word.strip() and conf >= 0:
+            key = (data["block_num"][i], data["par_num"][i], data["line_num"][i])
+            rows.setdefault(key, []).append(
+                (data["left"][i], data["top"][i], data["width"][i], data["height"][i], word.strip(), conf / 100)
+            )
+
+    items, scores = [], []
+    for words in rows.values():
+        words.sort()
+        cells = [[words[0]]]
+        for w in words[1:]:
+            prev = cells[-1][-1]
+            # a wide gap means a new table cell (label | value)
+            if w[0] - (prev[0] + prev[2]) > 1.5 * max(prev[3], w[3]):
+                cells.append([w])
+            else:
+                cells[-1].append(w)
+        for cell in cells:
+            left = min(c[0] for c in cell)
+            right = max(c[0] + c[2] for c in cell)
+            items.append({
+                "text": " ".join(c[4] for c in cell),
+                "cx": (left + right) / 2,
+                "cy": sum(c[1] + c[3] / 2 for c in cell) / len(cell),
+                "has_box": True,
+            })
+            scores.extend(c[5] for c in cell)
+    return items, scores
+
+
+def _run_rapidocr(img: Image.Image):
+    global _rapid_engine
+    if _rapid_engine is None:
+        from rapidocr import RapidOCR
+        _rapid_engine = RapidOCR()
+
+    res = _rapid_engine(img)
+    items, scores = [], []
+    if getattr(res, "txts", None):
+        for i, txt in enumerate(res.txts):
+            box = res.boxes[i]
+            items.append({
+                "text": str(txt),
+                "cx": float(sum(pt[0] for pt in box)) / len(box),
+                "cy": float(sum(pt[1] for pt in box)) / len(box),
+                "has_box": True,
+            })
+            scores.append(float(res.scores[i]))
+    return items, scores
+
+
+def extract_land_record_fields(file_bytes: bytes, filename: str = "", language_code: str = "gu") -> Dict[str, Any]:
+    """Entry point used by routers/records.py."""
+    warnings: List[str] = []
     items: List[Dict[str, Any]] = []
-    confidences: List[float] = []
+    scores: List[float] = []
+    images = []
+    parsed = None
 
-    if is_pdf:
+    if filename.lower().endswith(".pdf") or file_bytes[:4] == b"%PDF":
         pdf = pdfium.PdfDocument(file_bytes)
+        pages = min(len(pdf), MAX_PDF_PAGES)
+        native = []
+        for n in range(pages):
+            text = pdf[n].get_textpage().get_text_range() or ""
+            native += [ln.strip() for ln in text.splitlines() if ln.strip() not in ("", ":", "-", "|")]
 
-        native_lines: List[str] = []
-        for page_index in range(len(pdf)):
-            textpage = pdf[page_index].get_textpage()
-            raw_page_text = textpage.get_text_range() or ""
-            for line in raw_page_text.splitlines():
-                cleaned = line.strip()
-                if cleaned and cleaned not in (":", "-", "|"):
-                    native_lines.append(cleaned)
+        if len(native) >= 4:
+            candidate_items = [{"text": ln, "cx": 0.0, "cy": i * 25.0, "has_box": False} for i, ln in enumerate(native)]
+            candidate = parse_land_fields(candidate_items)
+            if candidate["survey_number"] and candidate["area_sqm"] is not None:
+                items, parsed, scores = candidate_items, candidate, [0.995]
 
-        if len(native_lines) >= 4:
-            items = [{"text": ln, "cx": 0.0, "cy": float(i * 25), "has_box": False} for i, ln in enumerate(native_lines)]
-            parsed = parse_land_fields(items)
-            if parsed["survey_number"] and parsed["area_sqm"] is not None:
-                return {
-                    "lines": native_lines,
-                    "confidence": 99.5,
-                    "parsed": parsed,
-                }
-
-        images = []
-        for page_index in range(len(pdf)):
-            bitmap = pdf[page_index].render(scale=300 / 72)
-            images.append(bitmap.to_pil().convert("RGB"))
+        if parsed is None:
+            for n in range(pages):
+                page = pdf[n]
+                scale = min(300 / 72, MAX_SIDE / max(page.get_size()))
+                images.append(page.render(scale=scale).to_pil())
     else:
-        images = [Image.open(io.BytesIO(file_bytes)).convert("RGB")]
+        images = [Image.open(io.BytesIO(file_bytes))]
 
-    y_offset = 0.0
-    for img in images:
-        res = ocr_engine(img)
-        if hasattr(res, "txts") and res.txts:
-            boxes = res.boxes if getattr(res, "boxes", None) is not None else []
-            scores = res.scores if getattr(res, "scores", None) is not None else []
-            for i, txt in enumerate(res.txts):
-                conf = float(scores[i]) if i < len(scores) else 0.9
-                confidences.append(conf)
-                if i < len(boxes) and len(boxes[i]) >= 4:
-                    xs = [pt[0] for pt in boxes[i]]
-                    ys = [pt[1] for pt in boxes[i]]
-                    items.append({
-                        "text": str(txt),
-                        "cx": sum(xs) / len(xs),
-                        "cy": (sum(ys) / len(ys)) + y_offset,
-                        "has_box": True,
-                    })
-                else:
-                    items.append({"text": str(txt), "cx": 0.0, "cy": y_offset + i * 30.0, "has_box": False})
-        elif isinstance(res, tuple) and res[0]:
-            for row in res[0]:
-                box, txt, conf = row[0], row[1], row[2]
-                confidences.append(float(conf))
-                xs = [pt[0] for pt in box]
-                ys = [pt[1] for pt in box]
-                items.append({
-                    "text": str(txt),
-                    "cx": sum(xs) / len(xs),
-                    "cy": (sum(ys) / len(ys)) + y_offset,
-                    "has_box": True,
-                })
-        y_offset += img.height
-
-    avg_confidence = round((sum(confidences) / len(confidences)) * 100, 2) if confidences else 0.0
-    parsed = parse_land_fields(items)
+    if parsed is None:
+        langs = _tesseract_languages(language_code)
+        if not langs and language_code != "en":
+            warnings.append(
+                f"OCR language pack for '{language_code}' is not installed on the server, "
+                "so only English text and numbers can be read."
+            )
+        y_offset = 0.0
+        for img in images:
+            img = _prepare_image(img)
+            page_items, page_scores = _run_tesseract(img, langs) if langs else _run_rapidocr(img)
+            for it in page_items:
+                it["cy"] += y_offset
+            items += page_items
+            scores += page_scores
+            y_offset += img.height
+        parsed = parse_land_fields(items)
 
     return {
-        "lines": [it["text"] for it in items],
-        "confidence": avg_confidence,
-        "parsed": parsed,
+        "survey_number": parsed["survey_number"],
+        "owner_name": parsed["owner_name"],
+        "ocr_area_sqm": parsed["area_sqm"],
+        "ocr_confidence": round(sum(scores) / len(scores) * 100, 2) if scores else 0.0,
+        "extracted_lines": [it["text"] for it in items],
+        "warnings": warnings,
     }
