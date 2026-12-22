@@ -10,7 +10,7 @@ except ImportError:
     pytesseract = None
 
 # Tesseract reads Gujarati and Hindi; RapidOCR's default model does not.
-TESS_LANGS = {"gu": ("guj", "eng"), "hi": ("hin", "eng"), "en": ("eng",)}
+TESS_LANGS = {"gu": ("eng", "guj"), "hi": ("eng", "hin"), "en": ("eng",)}
 MAX_SIDE = 2200      # keeps memory low on small servers
 MAX_PDF_PAGES = 3
 
