@@ -27,7 +27,7 @@ def list_parcels_geojson(db: Session = Depends(get_db)):
                     FROM validation_logs vl
                     JOIN land_records lr ON lr.record_id = vl.record_id
                     WHERE lr.parcel_id = p.parcel_id
-                    ORDER BY vl.checked_at DESC
+                    ORDER BY vl.log_id DESC
                     LIMIT 1
                 ),
                 'UNVERIFIED'
