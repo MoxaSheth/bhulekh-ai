@@ -1,10 +1,14 @@
 import os
-from datetime import datetime
-from typing import Dict, Any, Optional
+import threading
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Dict, Any, Optional, List
 from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Font, PatternFill, Alignment
 
-EXCEL_FILE_PATH = os.getenv("EXCEL_FILE_PATH", "land_records_verified.xlsx")
+_DEFAULT_EXCEL_PATH = Path(__file__).resolve().parents[2] / "land_records_verified.xlsx"
+EXCEL_FILE_PATH = os.getenv("EXCEL_FILE_PATH", str(_DEFAULT_EXCEL_PATH))
+_excel_lock = threading.Lock()
 
 HEADERS = [
     "Record ID",
@@ -33,6 +37,7 @@ def _ensure_workbook() -> Workbook:
             _write_headers(ws)
         return wb
 
+    Path(EXCEL_FILE_PATH).parent.mkdir(parents=True, exist_ok=True)
     wb = Workbook()
     ws = wb.active
     ws.title = "Land Records"
@@ -51,17 +56,17 @@ def _write_headers(ws) -> None:
         ws.column_dimensions[cell.column_letter].width = 18
 
 
-def upsert_record_to_excel(record: Dict[str, Any]) -> str:
-    """
-    Matches an existing row by Survey No (and Village Code if present).
-    Updates the matched row in-place to avoid duplicates while preserving
-    other rows and formatting, or appends a new row if not found.
-    """
-    wb = _ensure_workbook()
-    ws = wb.active
+def _find_col(header_map: Dict[str, int], aliases: List[str]) -> Optional[int]:
+    lower_map = {k.strip().lower().rstrip("."): v for k, v in header_map.items()}
+    for alias in aliases:
+        idx = lower_map.get(alias.lower().rstrip("."))
+        if idx is not None:
+            return idx
+    return None
 
-    # Map existing header names to column indices (1-based)
-    header_map = {}
+
+def _upsert_into_sheet(ws, record: Dict[str, Any]) -> None:
+    header_map: Dict[str, int] = {}
     for col_idx in range(1, ws.max_column + 1):
         val = ws.cell(row=1, column=col_idx).value
         if val:
@@ -74,8 +79,8 @@ def upsert_record_to_excel(record: Dict[str, Any]) -> str:
             ws.cell(row=1, column=new_col, value=h)
             header_map[h] = new_col
 
-    survey_col = header_map.get("Survey No")
-    village_col = header_map.get("Village Code")
+    survey_col = _find_col(header_map, ["Survey No", "Survey Number"])
+    village_col = _find_col(header_map, ["Village Code", "Village"])
 
     target_survey = str(record.get("survey_number", "")).strip().upper()
     target_village = str(record.get("village_code", "")).strip().upper()
@@ -89,12 +94,15 @@ def upsert_record_to_excel(record: Dict[str, Any]) -> str:
                 if village_col
                 else ""
             )
-            if row_survey == target_survey and (not target_village or not row_village or row_village == target_village):
+            if row_survey == target_survey and (
+                not target_village or not row_village or row_village == target_village
+            ):
                 matched_row = row_idx
                 break
 
     row_idx = matched_row if matched_row is not None else ws.max_row + 1
 
+    updated_at = record.get("updated_at") or datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
     values = {
         "Record ID": record.get("record_id", ""),
         "Survey No": record.get("survey_number", ""),
@@ -109,7 +117,7 @@ def upsert_record_to_excel(record: Dict[str, Any]) -> str:
         "Overlap Flag": "YES" if record.get("has_boundary_overlap") else "No",
         "Validation Status": record.get("validation_status", "UNVERIFIED"),
         "Remarks": record.get("remarks", ""),
-        "Updated At": datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S"),
+        "Updated At": updated_at,
     }
 
     for col_name, value in values.items():
@@ -120,12 +128,30 @@ def upsert_record_to_excel(record: Dict[str, Any]) -> str:
                 continue
             ws.cell(row=row_idx, column=col_idx, value=value)
 
-    wb.save(EXCEL_FILE_PATH)
-    return EXCEL_FILE_PATH
 
-
-def get_excel_path() -> str:
-    if not os.path.exists(EXCEL_FILE_PATH):
+def upsert_record_to_excel(record: Dict[str, Any]) -> str:
+    """
+    Matches an existing row by Survey No (and Village Code if present).
+    Updates the matched row in-place to avoid duplicates while preserving
+    other rows and formatting, or appends a new row if not found.
+    """
+    with _excel_lock:
         wb = _ensure_workbook()
+        ws = wb.active
+        _upsert_into_sheet(ws, record)
         wb.save(EXCEL_FILE_PATH)
-    return EXCEL_FILE_PATH
+        return EXCEL_FILE_PATH
+
+
+def get_excel_path(seed_records: Optional[List[Dict[str, Any]]] = None) -> str:
+    with _excel_lock:
+        exists = os.path.exists(EXCEL_FILE_PATH)
+        wb = _ensure_workbook()
+        ws = wb.active
+        if (not exists or ws.max_row <= 1) and seed_records:
+            for rec in seed_records:
+                _upsert_into_sheet(ws, rec)
+            wb.save(EXCEL_FILE_PATH)
+        elif not exists:
+            wb.save(EXCEL_FILE_PATH)
+        return EXCEL_FILE_PATH

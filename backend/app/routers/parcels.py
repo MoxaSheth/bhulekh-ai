@@ -27,7 +27,7 @@ def list_parcels_geojson(db: Session = Depends(get_db)):
                     FROM validation_logs vl
                     JOIN land_records lr ON lr.record_id = vl.record_id
                     WHERE lr.parcel_id = p.parcel_id
-                    ORDER BY vl.log_id DESC
+                    ORDER BY vl.checked_at DESC, vl.log_id DESC
                     LIMIT 1
                 ),
                 'UNVERIFIED'
@@ -47,8 +47,8 @@ def list_parcels_geojson(db: Session = Depends(get_db)):
                 "village_code": row["village_code"],
                 "taluka": row["taluka"],
                 "district": row["district"],
-                "official_area_sqm": float(row["official_area_sqm"]),
-                "gis_area_sqm": float(row["gis_area_sqm"]),
+                "official_area_sqm": float(row["official_area_sqm"] or 0.0),
+                "gis_area_sqm": float(row["gis_area_sqm"] or 0.0),
                 "latest_status": row["latest_status"],
             },
         }

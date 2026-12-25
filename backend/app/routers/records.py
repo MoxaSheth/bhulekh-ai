@@ -1,4 +1,5 @@
 import json
+import logging
 import os
 from typing import Optional
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
@@ -9,13 +10,26 @@ from sqlalchemy.orm import Session
 from app.config import settings
 from app.database import get_db
 from app.services.excel_service import upsert_record_to_excel, get_excel_path
-
 from app.services.ocr_service import extract_land_record_fields
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/records", tags=["Records"])
 
 ALLOWED_EXTENSIONS = {".pdf", ".jpg", ".jpeg", ".png", ".webp"}
+ALLOWED_LANGUAGES = {"gu", "hi", "en"}
 MAX_UPLOAD_BYTES = 15 * 1024 * 1024  # 15 MB
+
+
+def _parse_optional_float(raw: Optional[str], field_name: str) -> Optional[float]:
+    if raw is None:
+        return None
+    cleaned = str(raw).strip().replace(",", "")
+    if not cleaned:
+        return None
+    try:
+        return float(cleaned)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid numeric value for '{field_name}': {raw}") from exc
 
 
 @router.post("/scan-and-verify")
@@ -24,7 +38,7 @@ def scan_and_verify(  # plain def: OCR runs in a worker thread and does not free
     document_type: str = Form("7/12 Utara"),
     language_code: str = Form("gu"),
     survey_number_override: Optional[str] = Form(None),
-    ocr_area_override: Optional[float] = Form(None),
+    ocr_area_override: Optional[str] = Form(None),
     owner_name_override: Optional[str] = Form(None),
     db: Session = Depends(get_db),
 ):
@@ -36,6 +50,15 @@ def scan_and_verify(  # plain def: OCR runs in a worker thread and does not free
             detail=f"Unsupported file format '{ext}'. Allowed: PDF, JPG, PNG, WEBP.",
         )
 
+    lang = (language_code or "en").strip().lower()
+    if lang not in ALLOWED_LANGUAGES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported language_code '{language_code}'. Allowed: gu, hi, en.",
+        )
+
+    parsed_area_override = _parse_optional_float(ocr_area_override, "ocr_area_override")
+
     file_bytes = file.file.read()
     if not file_bytes:
         raise HTTPException(status_code=400, detail="Uploaded file is empty.")
@@ -45,29 +68,45 @@ def scan_and_verify(  # plain def: OCR runs in a worker thread and does not free
     # 1. Run OCR (manual overrides still work if OCR fails)
     ocr_data = {}
     try:
-        ocr_data = extract_land_record_fields(file_bytes, filename, language_code)
+        ocr_data = extract_land_record_fields(file_bytes, filename, lang)
+    except ValueError as exc:
+        if not (survey_number_override and survey_number_override.strip()):
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        ocr_data = {"warnings": [f"OCR decode warning: {exc}"]}
     except Exception as exc:
-        if not survey_number_override:
-            raise HTTPException(status_code=500, detail=f"OCR processing failed: {exc}")
+        logger.exception("OCR processing failed")
+        if not (survey_number_override and survey_number_override.strip()):
+            raise HTTPException(status_code=500, detail=f"OCR processing failed: {exc}") from exc
         ocr_data = {"warnings": [f"OCR failed: {exc}"]}
 
     extracted_lines = ocr_data.get("extracted_lines", [])
-    warnings = ocr_data.get("warnings", [])
+    warnings = list(ocr_data.get("warnings", []))
 
-    survey_number = (survey_number_override or ocr_data.get("survey_number") or "").strip()
+    survey_number = (
+        (survey_number_override or "").strip() or (ocr_data.get("survey_number") or "").strip()
+    )
     if not survey_number:
         preview = " | ".join(extracted_lines[:6]) or "no text"
         raise HTTPException(
             status_code=422,
             detail=" ".join(
-                ["Could not detect Survey Number. Enter it in the Survey No. box and retry.",
-                 f"OCR read: {preview[:200]}", *warnings]
+                [
+                    "Could not detect Survey Number. Enter it in the Survey No. box and retry.",
+                    f"OCR read: {preview[:200]}",
+                    *warnings,
+                ]
             ),
         )
 
-    owner_name = (owner_name_override or ocr_data.get("owner_name") or "Unknown").strip()[:255]
-    area = ocr_area_override if ocr_area_override and ocr_area_override > 0 else ocr_data.get("ocr_area_sqm")
-    ocr_area_sqm = float(area) if area and 0 < float(area) < 1e9 else 0.0
+    owner_name = (
+        (owner_name_override or "").strip() or (ocr_data.get("owner_name") or "").strip() or "Unknown"
+    )[:255]
+    area = (
+        parsed_area_override
+        if parsed_area_override is not None and parsed_area_override > 0
+        else ocr_data.get("ocr_area_sqm")
+    )
+    ocr_area_sqm = float(area) if area is not None and 0 < float(area) < 1e9 else 0.0
     ocr_confidence = float(ocr_data.get("ocr_confidence") or 0.0)
 
     # 2. Look up matching parcel in PostGIS
@@ -87,7 +126,7 @@ def scan_and_verify(  # plain def: OCR runs in a worker thread and does not free
                       AND ST_Overlaps(p.geom, p2.geom)
                 ) AS has_overlap
             FROM land_parcels p
-            WHERE UPPER(TRIM(p.survey_number)) = UPPER(:survey_no)
+            WHERE UPPER(TRIM(p.survey_number)) = UPPER(TRIM(:survey_no))
             LIMIT 1
         """),
         {"survey_no": survey_number},
@@ -130,57 +169,63 @@ def scan_and_verify(  # plain def: OCR runs in a worker thread and does not free
         remarks += " " + " ".join(warnings)
 
     # 4. Save record and validation log (unknown surveys are saved with parcel_id = NULL)
-    record_id = db.execute(
-        text("""
-            INSERT INTO land_records (
-                parcel_id, document_type, language_code,
-                owner_name, owner_name_local, owner_name_english,
-                ocr_area_sqm, ocr_extracted_area_sqm, ocr_confidence, raw_ocr_json
-            )
-            VALUES (
-                :parcel_id, :document_type, :language_code,
-                :owner_name, :owner_name, :owner_name,
-                :area, :area, :confidence, CAST(:raw AS JSONB)
-            )
-            RETURNING record_id
-        """),
-        {
-            "parcel_id": parcel_id,
-            "document_type": document_type[:50],
-            "language_code": language_code[:10],
-            "owner_name": owner_name,
-            "area": ocr_area_sqm or None,
-            "confidence": ocr_confidence,
-            "raw": json.dumps({"lines": extracted_lines}),
-        },
-    ).scalar()
+    try:
+        record_id = db.execute(
+            text("""
+                INSERT INTO land_records (
+                    parcel_id, document_type, language_code,
+                    owner_name, owner_name_local, owner_name_english,
+                    ocr_area_sqm, ocr_extracted_area_sqm, ocr_confidence, raw_ocr_json
+                )
+                VALUES (
+                    :parcel_id, :document_type, :language_code,
+                    :owner_name, :owner_name, :owner_name,
+                    :area, :area, :confidence, CAST(:raw AS JSONB)
+                )
+                RETURNING record_id
+            """),
+            {
+                "parcel_id": parcel_id,
+                "document_type": document_type[:50],
+                "language_code": lang,
+                "owner_name": owner_name,
+                "area": ocr_area_sqm or None,
+                "confidence": ocr_confidence,
+                "raw": json.dumps({"survey_number": survey_number, "lines": extracted_lines}),
+            },
+        ).scalar()
 
-    db.execute(
-        text("""
-            INSERT INTO validation_logs (
-                record_id, gis_computed_area_sqm, area_discrepancy_pct,
-                has_boundary_overlap, validation_status, remarks
-            )
-            VALUES (:record_id, :gis_area, :diff_pct, :overlap, :status, :remarks)
-        """),
-        {
-            "record_id": record_id,
-            "gis_area": gis_area_sqm,
-            "diff_pct": area_diff_pct,
-            "overlap": has_overlap,
-            "status": validation_status,
-            "remarks": remarks,
-        },
-    )
-    db.commit()
+        db.execute(
+            text("""
+                INSERT INTO validation_logs (
+                    record_id, gis_computed_area_sqm, area_discrepancy_pct,
+                    has_boundary_overlap, validation_status, remarks
+                )
+                VALUES (:record_id, :gis_area, :diff_pct, :overlap, :status, :remarks)
+            """),
+            {
+                "record_id": record_id,
+                "gis_area": gis_area_sqm,
+                "diff_pct": area_diff_pct,
+                "overlap": has_overlap,
+                "status": validation_status,
+                "remarks": remarks,
+            },
+        )
+        db.commit()
+    except Exception as exc:
+        db.rollback()
+        logger.exception("Database insert failed")
+        raise HTTPException(status_code=500, detail=f"Failed to persist verification record: {exc}") from exc
 
     response_payload = {
         "record_id": record_id,
+        "parcel_id": parcel_id,
         "survey_number": survey_number,
         "village_code": village_code,
         "owner_name": owner_name,
         "document_type": document_type,
-        "language_code": language_code,
+        "language_code": lang,
         "ocr_confidence": round(ocr_confidence, 2),
         "ocr_area_sqm": round(ocr_area_sqm, 2),
         "gis_computed_area_sqm": round(gis_area_sqm, 2),
@@ -201,8 +246,62 @@ def scan_and_verify(  # plain def: OCR runs in a worker thread and does not free
 
 
 @router.get("/export-excel")
-def export_excel():
-    path = get_excel_path()
+def export_excel(db: Session = Depends(get_db)):
+    seed_records = None
+    try:
+        rows = db.execute(
+            text("""
+                SELECT
+                    lr.record_id,
+                    COALESCE(p.survey_number, lr.raw_ocr_json->>'survey_number', 'UNKNOWN') AS survey_number,
+                    COALESCE(p.village_code, 'UNKNOWN') AS village_code,
+                    COALESCE(lr.owner_name, lr.owner_name_local, 'Unknown') AS owner_name,
+                    COALESCE(lr.document_type, '') AS document_type,
+                    COALESCE(lr.language_code, 'en') AS language_code,
+                    COALESCE(lr.ocr_confidence, 0) AS ocr_confidence,
+                    COALESCE(lr.ocr_area_sqm, lr.ocr_extracted_area_sqm, 0) AS ocr_area_sqm,
+                    COALESCE(vl.gis_computed_area_sqm, 0) AS gis_computed_area_sqm,
+                    COALESCE(vl.area_discrepancy_pct, 0) AS area_discrepancy_pct,
+                    COALESCE(vl.has_boundary_overlap, FALSE) AS has_boundary_overlap,
+                    COALESCE(vl.validation_status, 'UNVERIFIED') AS validation_status,
+                    COALESCE(vl.remarks, '') AS remarks,
+                    vl.checked_at
+                FROM land_records lr
+                LEFT JOIN land_parcels p ON p.parcel_id = lr.parcel_id
+                LEFT JOIN LATERAL (
+                    SELECT *
+                    FROM validation_logs vl2
+                    WHERE vl2.record_id = lr.record_id
+                    ORDER BY vl2.checked_at DESC, vl2.log_id DESC
+                    LIMIT 1
+                ) vl ON TRUE
+                ORDER BY lr.record_id ASC
+            """)
+        ).mappings().all()
+        seed_records = [
+            {
+                "record_id": r["record_id"],
+                "survey_number": r["survey_number"],
+                "village_code": r["village_code"],
+                "owner_name": r["owner_name"],
+                "document_type": r["document_type"],
+                "language_code": r["language_code"],
+                "ocr_confidence": float(r["ocr_confidence"] or 0.0),
+                "ocr_area_sqm": float(r["ocr_area_sqm"] or 0.0),
+                "gis_computed_area_sqm": float(r["gis_computed_area_sqm"] or 0.0),
+                "area_discrepancy_pct": float(r["area_discrepancy_pct"] or 0.0),
+                "has_boundary_overlap": bool(r["has_boundary_overlap"]),
+                "validation_status": r["validation_status"],
+                "remarks": r["remarks"],
+                "updated_at": r["checked_at"].strftime("%Y-%m-%d %H:%M:%S") if r["checked_at"] else None,
+            }
+            for r in rows
+            if r["survey_number"] != "UNKNOWN"
+        ]
+    except Exception as exc:
+        logger.warning("Could not hydrate Excel from database (using existing file if any): %s", exc)
+
+    path = get_excel_path(seed_records=seed_records)
     return FileResponse(
         path=path,
         filename="bhulekh_verified_records.xlsx",

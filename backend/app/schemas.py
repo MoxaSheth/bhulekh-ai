@@ -14,7 +14,7 @@ class SpatialValidationResponse(BaseModel):
 
 class ScanAndVerifyResponse(BaseModel):
     record_id: int
-    parcel_id: int
+    parcel_id: Optional[int] = None
     survey_number: str
     village_code: str
     owner_name: str

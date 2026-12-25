@@ -81,6 +81,10 @@
                   class="flex-1 py-2 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white transition shadow">
                   &#9989; Capture Photo
                 </button>
+                <button type="button" id="contrastBtn" onclick="toggleContrastBoost()" title="Toggle Contrast Boost"
+                  class="py-2 px-2.5 rounded-lg bg-emerald-600/20 text-emerald-300 border border-emerald-500/40 text-[11px] font-semibold transition">
+                  Contrast: ON
+                </button>
                 <button type="button" onclick="switchCamera()" title="Switch Rear/Front Camera"
                   class="py-2 px-3 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 transition">
                   &#128260;
@@ -92,24 +96,27 @@
               </div>
             </div>
 
-            <!-- Captured / Selected Image Preview & Rotation Controls -->
-            <div id="previewBox" class="hidden mt-2 bg-slate-950 border border-emerald-500/40 rounded-lg p-2.5 flex items-center justify-between gap-3">
-              <div class="flex items-center gap-2.5 min-w-0">
-                <img id="previewThumb" alt="Document preview" class="h-14 w-14 object-cover rounded border border-slate-700 bg-slate-900 shrink-0" />
-                <div class="min-w-0">
-                  <p class="text-xs font-medium text-emerald-300 truncate" id="previewName">document.jpg</p>
-                  <p class="text-[11px] text-slate-400" id="previewMeta">Ready for OCR extraction</p>
+            <!-- Captured / Selected Image Preview, Queue & Rotation Controls -->
+            <div id="previewBox" class="hidden mt-2 bg-slate-950 border border-emerald-500/40 rounded-lg p-2.5 space-y-2">
+              <div class="flex items-center justify-between gap-3">
+                <div class="flex items-center gap-2.5 min-w-0">
+                  <img id="previewThumb" alt="Document preview" class="h-14 w-14 object-cover rounded border border-slate-700 bg-slate-900 shrink-0" />
+                  <div class="min-w-0">
+                    <p class="text-xs font-medium text-emerald-300 truncate" id="previewName">document.jpg</p>
+                    <p class="text-[11px] text-slate-400" id="previewMeta">Ready for OCR extraction</p>
+                  </div>
+                </div>
+                <div class="flex items-center gap-2 shrink-0">
+                  <button type="button" id="rotateBtn" onclick="rotateCapturedImage()" title="Rotate 90°"
+                    class="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-[11px] text-slate-200 transition">
+                    &#8635; 90&deg;
+                  </button>
+                  <button type="button" onclick="clearSelection()" class="text-[11px] text-rose-400 hover:underline font-medium">
+                    Clear
+                  </button>
                 </div>
               </div>
-              <div class="flex items-center gap-2 shrink-0">
-                <button type="button" id="rotateBtn" onclick="rotateCapturedImage()" title="Rotate 90°"
-                  class="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-[11px] text-slate-200 transition">
-                  &#8635; 90&deg;
-                </button>
-                <button type="button" onclick="clearSelection()" class="text-[11px] text-rose-400 hover:underline font-medium">
-                  Clear
-                </button>
-              </div>
+              <div id="queueList" class="hidden border-t border-slate-800 pt-2 space-y-1.5 max-h-36 overflow-y-auto"></div>
             </div>
           </div>
 
@@ -254,9 +261,20 @@
     let cameraStream = null;
     let currentFacingMode = "environment";
     let queuedFiles = [];
+    let queueObjectUrls = [];
     let lastProcessedFile = null;
     let lastPreviewUrl = null;
     let currentRotation = 0;
+    let contrastBoostEnabled = true;
+
+    function escapeHtml(value) {
+      return String(value ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+    }
 
     function showToast(message, type = "info") {
       const banner = document.getElementById("toastBanner");
@@ -267,7 +285,16 @@
         info: "bg-sky-500/15 text-sky-300 border-sky-500/40"
       };
       content.className = `rounded-lg px-4 py-2.5 text-xs font-medium flex items-center justify-between border ${styles[type] || styles.info}`;
-      content.innerHTML = `<span>${message}</span><button onclick="document.getElementById('toastBanner').classList.add('hidden')" class="ml-4 font-bold">&times;</button>`;
+      content.innerHTML = "";
+      const span = document.createElement("span");
+      span.textContent = message;
+      const closeBtn = document.createElement("button");
+      closeBtn.type = "button";
+      closeBtn.className = "ml-4 font-bold";
+      closeBtn.textContent = "×";
+      closeBtn.onclick = () => banner.classList.add("hidden");
+      content.appendChild(span);
+      content.appendChild(closeBtn);
       banner.classList.remove("hidden");
     }
 
@@ -309,11 +336,11 @@
             const p = feature.properties;
             layer.bindPopup(`
               <div style="font-family: sans-serif; font-size: 12px; color: #0f172a;">
-                <strong>Survey No: ${p.survey_number}</strong> (${p.village_code})<br/>
-                Taluka/Dist: ${p.taluka || "-"}, ${p.district || "-"}<br/>
-                Official Area: ${p.official_area_sqm} sq.m<br/>
-                PostGIS Area: ${p.gis_area_sqm} sq.m<br/>
-                Status: <strong>${p.latest_status}</strong>
+                <strong>Survey No: ${escapeHtml(p.survey_number)}</strong> (${escapeHtml(p.village_code)})<br/>
+                Taluka/Dist: ${escapeHtml(p.taluka || "-")}, ${escapeHtml(p.district || "-")}<br/>
+                Official Area: ${escapeHtml(p.official_area_sqm)} sq.m<br/>
+                PostGIS Area: ${escapeHtml(p.gis_area_sqm)} sq.m<br/>
+                Status: <strong>${escapeHtml(p.latest_status)}</strong>
               </div>
             `);
           }
@@ -341,6 +368,63 @@
       return null;
     }
 
+    function revokeQueueUrls() {
+      queueObjectUrls.forEach((u) => URL.revokeObjectURL(u));
+      queueObjectUrls = [];
+    }
+
+    function renderQueueList() {
+      const list = document.getElementById("queueList");
+      revokeQueueUrls();
+      list.innerHTML = "";
+      if (queuedFiles.length <= 1) {
+        list.classList.add("hidden");
+        return;
+      }
+      queuedFiles.forEach((f, idx) => {
+        const row = document.createElement("div");
+        row.className = "flex items-center justify-between gap-2 bg-slate-900/70 rounded px-2 py-1 border border-slate-800";
+
+        const left = document.createElement("div");
+        left.className = "flex items-center gap-2 min-w-0";
+
+        if (f.type.startsWith("image/")) {
+          const u = URL.createObjectURL(f);
+          queueObjectUrls.push(u);
+          const img = document.createElement("img");
+          img.src = u;
+          img.alt = f.name;
+          img.className = "h-7 w-7 object-cover rounded border border-slate-700 shrink-0";
+          left.appendChild(img);
+        } else {
+          const badge = document.createElement("span");
+          badge.className = "h-7 w-7 rounded bg-slate-800 border border-slate-700 text-[9px] font-bold text-slate-300 flex items-center justify-center shrink-0";
+          badge.textContent = "PDF";
+          left.appendChild(badge);
+        }
+
+        const label = document.createElement("span");
+        label.className = "text-[11px] text-slate-300 truncate";
+        label.textContent = `${f.name} (${(f.size / 1024).toFixed(0)} KB)`;
+        left.appendChild(label);
+
+        const rm = document.createElement("button");
+        rm.type = "button";
+        rm.className = "text-[11px] text-rose-400 hover:underline shrink-0";
+        rm.textContent = "Remove";
+        rm.onclick = () => {
+          queuedFiles.splice(idx, 1);
+          if (!queuedFiles.length) clearSelection();
+          else setPreview(queuedFiles[0]);
+        };
+
+        row.appendChild(left);
+        row.appendChild(rm);
+        list.appendChild(row);
+      });
+      list.classList.remove("hidden");
+    }
+
     function setPreview(file) {
       if (lastPreviewUrl) URL.revokeObjectURL(lastPreviewUrl);
       const box = document.getElementById("previewBox");
@@ -351,7 +435,7 @@
         lastPreviewUrl = URL.createObjectURL(file);
         thumb.src = lastPreviewUrl;
         thumb.classList.remove("hidden");
-        rotateBtn.classList.remove("hidden");
+        rotateBtn.classList.toggle("hidden", queuedFiles.length > 1);
       } else {
         thumb.src = "";
         thumb.classList.add("hidden");
@@ -359,9 +443,11 @@
       }
 
       document.getElementById("previewName").textContent =
-        queuedFiles.length > 1 ? `${queuedFiles.length} files selected (${file.name}...)` : file.name;
+        queuedFiles.length > 1 ? `${queuedFiles.length} files queued (${file.name}...)` : file.name;
+      const totalKB = queuedFiles.reduce((acc, f) => acc + f.size, 0) / 1024;
       document.getElementById("previewMeta").textContent =
-        `${(file.size / 1024).toFixed(1)} KB • Ready for OCR & Excel sync`;
+        `${totalKB.toFixed(1)} KB total • Ready for OCR & Excel sync`;
+      renderQueueList();
       box.classList.remove("hidden");
     }
 
@@ -370,7 +456,9 @@
       currentRotation = 0;
       document.getElementById("docFile").value = "";
       document.getElementById("previewBox").classList.add("hidden");
+      document.getElementById("queueList").classList.add("hidden");
       document.getElementById("fileValidationMsg").classList.add("hidden");
+      revokeQueueUrls();
       if (lastPreviewUrl) {
         URL.revokeObjectURL(lastPreviewUrl);
         lastPreviewUrl = null;
@@ -447,6 +535,19 @@
       document.getElementById("toggleCameraLabel").textContent = "Scan Physical Document";
     }
 
+    function toggleContrastBoost() {
+      contrastBoostEnabled = !contrastBoostEnabled;
+      const btn = document.getElementById("contrastBtn");
+      const video = document.getElementById("cameraVideo");
+      btn.textContent = contrastBoostEnabled ? "Contrast: ON" : "Contrast: OFF";
+      btn.className = contrastBoostEnabled
+        ? "py-2 px-2.5 rounded-lg bg-emerald-600/20 text-emerald-300 border border-emerald-500/40 text-[11px] font-semibold transition"
+        : "py-2 px-2.5 rounded-lg bg-slate-800 text-slate-300 border border-slate-700 text-[11px] font-semibold transition";
+      if (video) {
+        video.style.filter = contrastBoostEnabled ? "contrast(1.15) brightness(1.03)" : "none";
+      }
+    }
+
     function captureFrame() {
       const video = document.getElementById("cameraVideo");
       const canvas = document.getElementById("cameraCanvas");
@@ -457,7 +558,9 @@
       canvas.width = video.videoWidth;
       canvas.height = video.videoHeight;
       const ctx = canvas.getContext("2d");
-      if ("filter" in ctx) ctx.filter = "contrast(1.15) brightness(1.03)";
+      if ("filter" in ctx) {
+        ctx.filter = contrastBoostEnabled ? "contrast(1.15) brightness(1.03)" : "none";
+      }
       ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
 
       canvas.toBlob((blob) => {
@@ -552,11 +655,17 @@
           : "(No text lines detected; used manual override values)";
 
       const pill = document.getElementById("statusPill");
-      pill.textContent = data.validation_status || "UNKNOWN";
-      pill.className =
-        data.validation_status === "VERIFIED"
-          ? "px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-500/20 text-emerald-400 border border-emerald-500/40"
-          : "px-2.5 py-0.5 rounded-full text-xs font-semibold bg-rose-500/20 text-rose-400 border border-rose-500/40";
+      const status = data.validation_status || "UNKNOWN";
+      pill.textContent = status;
+      if (status === "VERIFIED") {
+        pill.className = "px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-500/20 text-emerald-400 border border-emerald-500/40";
+      } else if (status === "UNVERIFIED") {
+        pill.className = "px-2.5 py-0.5 rounded-full text-xs font-semibold bg-sky-500/20 text-sky-400 border border-sky-500/40";
+      } else if (status === "NEEDS_REVIEW") {
+        pill.className = "px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-500/20 text-amber-400 border border-amber-500/40";
+      } else {
+        pill.className = "px-2.5 py-0.5 rounded-full text-xs font-semibold bg-rose-500/20 text-rose-400 border border-rose-500/40";
+      }
     }
 
     async function reVerifyEdited() {

@@ -23,9 +23,11 @@ class LandRecord(Base):
 
     record_id = Column(Integer, primary_key=True, index=True)
     parcel_id = Column(Integer, ForeignKey("land_parcels.parcel_id", ondelete="CASCADE"))
+    owner_name = Column(Text)
     owner_name_local = Column(Text, nullable=False)
     owner_name_english = Column(Text)
     language_code = Column(String(10), nullable=False)
+    ocr_area_sqm = Column(Numeric(12, 2))
     ocr_extracted_area_sqm = Column(Numeric(12, 2))
     document_type = Column(String(50))
     raw_ocr_json = Column(JSONB)
