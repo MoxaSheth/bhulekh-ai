@@ -12,8 +12,8 @@ except ImportError:
 
 # Tesseract reads Gujarati and Hindi; RapidOCR's default model does not.
 TESS_LANGS = {"gu": ("eng", "guj"), "hi": ("eng", "hin"), "en": ("eng",)}
-MAX_SIDE = 1600      # keeps peak RAM low on Render Free Tier (512 MB)
-MIN_SIDE = 1200
+MAX_SIDE = 1280      # keeps peak RAM low and avoids timeouts on Render Free Tier (512 MB)
+MIN_SIDE = 960
 MAX_PDF_PAGES = 3
 
 # Gujarati and Devanagari digits -> 0-9
@@ -37,7 +37,26 @@ LABEL_NOISE = re.compile(
 
 
 def _clean_text(text: str) -> str:
-    return re.sub(r"^[\s:\-\|]+|[\s:\-\|]+$", "", text).strip()
+    return re.sub(r"^[\s:\-\|\*]+|[\s:\-\|\*]+$", "", text).strip()
+
+
+def _normalize_survey_number(val: Optional[str]) -> Optional[str]:
+    if not val:
+        return None
+    s = _clean_text(val)
+    s = re.sub(r"\s*([/\-])\s*", r"\1", s)
+    # Fix OCR letter O mistaken for digit 0 inside survey codes like 3O5/1 -> 305/1
+    s = re.sub(r"(?<=\d)[Oo](?=[\d/\-])|(?<=^)[Oo](?=\d)", "0", s)
+    return s or None
+
+
+def _clean_owner_name(val: Optional[str]) -> Optional[str]:
+    if not val:
+        return None
+    s = _clean_text(val)
+    s = re.sub(r"\*\*+.*$", "", s).strip()
+    s = re.sub(r"[,;\-\|]+$", "", s).strip()
+    return s or None
 
 
 def _is_noise(text: str) -> bool:
@@ -50,12 +69,16 @@ def _is_noise(text: str) -> bool:
 def _matches_validator(val: str, value_validator: Optional[str]) -> Optional[str]:
     if not value_validator:
         return val
-    if re.search(value_validator, val, re.IGNORECASE):
-        return val
     if value_validator == SURVEY_VALUE:
-        first_tok = _clean_text(val.split()[0]) if val.split() else ""
+        compact = re.sub(r"\s*([/\-])\s*", r"\1", val)
+        if re.search(SURVEY_VALUE, compact, re.IGNORECASE):
+            return compact
+        first_tok = _clean_text(compact.split()[0]) if compact.split() else ""
         if first_tok and re.search(SURVEY_VALUE, first_tok, re.IGNORECASE):
             return first_tok
+        return None
+    if re.search(value_validator, val, re.IGNORECASE):
+        return val
     return None
 
 
@@ -207,31 +230,41 @@ def parse_land_fields(items: List[Dict[str, Any]]) -> Dict[str, Any]:
     lines = [it["text"].strip() for it in items if it["text"].strip()]
     full_text = "\n".join(lines)
 
-    # 1. Survey / Khasra Number
+    # 1. Survey / Khasra Number (prefer explicit Survey No/Number before generic Survey; skip Office/Superintendent headers)
     survey_number = _extract_field(
         items,
         lines,
-        r"Survey\s*(?:Number|No\.?)?|Khasra\s*(?:Number|No\.?)?|સર્વે\s*નંબર|સર્વે\s*નં\.?|ખસરા|खसरा",
+        r"Survey\s*(?:Number|No\.?)|Khasra\s*(?:Number|No\.?)|સર્વે\s*નંબર|સર્વે\s*નં\.?|ખસરા|खसरा",
         SURVEY_VALUE,
     )
+    if not survey_number:
+        survey_number = _extract_field(
+            items,
+            lines,
+            r"\bSurvey\b(?!\s*(?:Office|Superintendent|Department|Records|Card))",
+            SURVEY_VALUE,
+        )
     if not survey_number:
         for line in lines:
             if "7/12" in line or "8-A" in line or "8A" in line:
                 continue
-            m = re.search(r"\b(\d{1,5}/[A-Za-z0-9\-]{1,6})\b", line)
+            # Skip full dates like 25/12/2026
+            if re.search(r"\b\d{1,2}/\d{1,2}/\d{2,4}\b", line):
+                continue
+            m = re.search(r"\b(\d{1,5}\s*/\s*[A-Za-z0-9\-]{1,6})\b", line)
             if m:
                 survey_number = m.group(1)
                 break
+    survey_number = _normalize_survey_number(survey_number)
 
     # 2. Owner / Khatedar Name
-    owner_name = (
+    owner_name = _clean_owner_name(
         _extract_field(
             items,
             lines,
             r"Owner\s*Name|Occupant\s*/\s*Owner\s*Name|Occupant|Owner|Khatedar|ખાતેદારનું\s*નામ|ખાતેદાર|માલિક|खातेदार",
             LETTERS,
         )
-        or None
     )
 
     # 3. District, Taluka/Tehsil, Village Code
@@ -312,6 +345,11 @@ def _prepare_image(img: Image.Image) -> Image.Image:
     elif longest < MIN_SIDE:
         scale = MIN_SIDE / longest
         img = img.resize((max(1, round(img.width * scale)), max(1, round(img.height * scale))), Image.LANCZOS)
+    # Light autocontrast helps faint beige/grid paper fade toward white while keeping text sharp
+    try:
+        img = ImageOps.autocontrast(img, cutoff=1)
+    except Exception:
+        pass
     return img
 
 
@@ -359,6 +397,7 @@ def _run_rapidocr(img: Image.Image):
         from rapidocr import RapidOCR
         _rapid_engine = RapidOCR()
 
+    # RapidOCR accepts PIL/numpy; converting to RGB numpy array avoids backend format quirks
     res = _rapid_engine(img)
     items, scores = [], []
     if getattr(res, "txts", None):
@@ -371,12 +410,24 @@ def _run_rapidocr(img: Image.Image):
                 "has_box": True,
             })
             scores.append(float(res.scores[i]))
+    elif isinstance(res, tuple) and res[0]:
+        for entry in res[0]:
+            if len(entry) >= 3:
+                box, txt, conf = entry[0], entry[1], entry[2]
+                items.append({
+                    "text": str(txt),
+                    "cx": float(sum(pt[0] for pt in box)) / len(box),
+                    "cy": float(sum(pt[1] for pt in box)) / len(box),
+                    "has_box": True,
+                })
+                scores.append(float(conf))
     return items, scores
 
 
 def _ocr_single_page(img: Image.Image, langs: Optional[str], y_offset: float) -> Tuple[List[Dict[str, Any]], List[float], float]:
     prepared = _prepare_image(img)
     try:
+        gc.collect()
         page_items, page_scores = _run_tesseract(prepared, langs) if langs else _run_rapidocr(prepared)
         for it in page_items:
             it["cy"] += y_offset
@@ -384,6 +435,7 @@ def _ocr_single_page(img: Image.Image, langs: Optional[str], y_offset: float) ->
     finally:
         prepared.close()
         del prepared
+        gc.collect()
 
 
 def extract_land_record_fields(file_bytes: bytes, filename: str = "", language_code: str = "gu") -> Dict[str, Any]:

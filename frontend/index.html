@@ -184,6 +184,8 @@
           <span id="statusPill" class="px-2.5 py-0.5 rounded-full text-xs font-semibold shrink-0"></span>
         </div>
 
+        <div id="resErrorBanner" class="hidden rounded-lg bg-rose-500/15 border border-rose-500/40 px-3 py-2 text-xs text-rose-300"></div>
+
         <div class="grid grid-cols-2 gap-2.5 text-xs bg-slate-950 p-3 rounded-lg border border-slate-800">
           <div>
             <label class="text-slate-400 block mb-0.5">Survey No</label>
@@ -648,6 +650,9 @@
       lastProcessedFile = null;
       document.getElementById("resultCard").classList.add("hidden");
       document.getElementById("resFileName").textContent = "";
+      const errBanner = document.getElementById("resErrorBanner");
+      errBanner.textContent = "";
+      errBanner.classList.add("hidden");
       document.getElementById("editSurvey").value = "";
       document.getElementById("resVillage").textContent = "-";
       document.getElementById("editOwner").value = "";
@@ -667,6 +672,9 @@
       lastProcessedFile = file;
       document.getElementById("resultCard").classList.remove("hidden");
       document.getElementById("resFileName").textContent = file ? `Document: ${file.name}` : "";
+      const errBanner = document.getElementById("resErrorBanner");
+      errBanner.textContent = errorMessage || "Scan failed. Enter the Survey No. below and click Re-Verify.";
+      errBanner.classList.remove("hidden");
       document.getElementById("editSurvey").value = "";
       document.getElementById("resVillage").textContent = "-";
       document.getElementById("editOwner").value = "";
@@ -689,6 +697,9 @@
 
     function renderResultCard(data, fileName = "") {
       document.getElementById("resultCard").classList.remove("hidden");
+      const errBanner = document.getElementById("resErrorBanner");
+      errBanner.textContent = "";
+      errBanner.classList.add("hidden");
       document.getElementById("resFileName").textContent = fileName
         ? `Document: ${fileName}`
         : lastProcessedFile
