@@ -234,20 +234,44 @@
       </div>
     </section>
 
-    <!-- Right Column: Interactive GIS Map -->
-    <section class="lg:col-span-7 flex flex-col bg-slate-900 border border-slate-800 rounded-xl overflow-hidden shadow-lg min-h-[520px]">
-      <div class="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between">
-        <div>
-          <h2 class="text-base font-semibold text-white">2. Village Cadastral GIS Map (PostGIS SRID 4326)</h2>
-          <p class="text-xs text-slate-400">Click any parcel polygon to inspect official vs. geodesic area</p>
-        </div>
-        <div class="flex items-center gap-3 text-[11px]">
-          <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-emerald-500 inline-block"></span> Verified</span>
-          <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-rose-500 inline-block"></span> Flagged</span>
-          <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-sky-500 inline-block"></span> Unverified</span>
+    <!-- Right Column: Scan Failure Message + Interactive GIS Map -->
+    <section class="lg:col-span-7 flex flex-col gap-4">
+      <!-- Shown right beside Scan & Verify box when a scan fails (Verification Report stays hidden) -->
+      <div id="scanErrorPanel" class="hidden bg-rose-950/50 border border-rose-500/40 rounded-xl p-4 shadow-lg">
+        <div class="flex items-start justify-between gap-3">
+          <div class="min-w-0 space-y-1">
+            <div class="flex items-center gap-2 flex-wrap">
+              <span class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-rose-500/20 text-rose-300 border border-rose-500/40">
+                Scan Failed
+              </span>
+              <span id="scanErrorFile" class="text-xs font-medium text-rose-200 truncate"></span>
+            </div>
+            <p id="scanErrorMessage" class="text-xs text-rose-100/90 leading-relaxed"></p>
+            <p class="text-[11px] text-rose-200/70">
+              Tip: If the scan is blurry or handwritten, enter the Survey No. (and Area) in <strong>Optional Overrides</strong> on the left and click <strong>Run OCR &amp; Spatial Validation</strong> again.
+            </p>
+          </div>
+          <button type="button" onclick="hideScanErrorPanel()" title="Dismiss"
+            class="text-rose-300 hover:text-white text-base font-bold leading-none shrink-0">
+            &times;
+          </button>
         </div>
       </div>
-      <div id="map" class="flex-1 w-full z-0"></div>
+
+      <div class="flex-1 flex flex-col bg-slate-900 border border-slate-800 rounded-xl overflow-hidden shadow-lg min-h-[520px]">
+        <div class="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between">
+          <div>
+            <h2 class="text-base font-semibold text-white">2. Village Cadastral GIS Map (PostGIS SRID 4326)</h2>
+            <p class="text-xs text-slate-400">Click any parcel polygon to inspect official vs. geodesic area</p>
+          </div>
+          <div class="flex items-center gap-3 text-[11px]">
+            <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-emerald-500 inline-block"></span> Verified</span>
+            <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-rose-500 inline-block"></span> Flagged</span>
+            <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-sky-500 inline-block"></span> Unverified</span>
+          </div>
+        </div>
+        <div id="map" class="flex-1 w-full z-0"></div>
+      </div>
     </section>
   </main>
 
@@ -464,6 +488,7 @@
       document.getElementById("queueList").classList.add("hidden");
       document.getElementById("fileValidationMsg").classList.add("hidden");
       resetResultCard();
+      hideScanErrorPanel();
       revokeQueueUrls();
       if (lastPreviewUrl) {
         URL.revokeObjectURL(lastPreviewUrl);
@@ -490,6 +515,7 @@
       }
       queuedFiles = valid;
       resetResultCard();
+      hideScanErrorPanel();
       if (valid.length) setPreview(valid[0]);
     });
 
@@ -581,6 +607,7 @@
         document.getElementById("docFile").value = "";
         stopCamera();
         resetResultCard();
+        hideScanErrorPanel();
         setPreview(file);
         showToast("Photo captured! You can rotate if needed or click Run OCR & Spatial Validation.", "success");
       }, "image/jpeg", 0.95);
@@ -646,6 +673,25 @@
       return data;
     }
 
+    function hideScanErrorPanel() {
+      const panel = document.getElementById("scanErrorPanel");
+      if (!panel) return;
+      panel.classList.add("hidden");
+      document.getElementById("scanErrorFile").textContent = "";
+      document.getElementById("scanErrorMessage").textContent = "";
+      setTimeout(() => map.invalidateSize(), 50);
+    }
+
+    function showScanErrorPanel(file, errorMessage) {
+      resetResultCard();
+      const panel = document.getElementById("scanErrorPanel");
+      document.getElementById("scanErrorFile").textContent = file ? file.name : "";
+      document.getElementById("scanErrorMessage").textContent =
+        errorMessage || "Scan failed. Please check the image quality or enter Survey No. in Optional Overrides.";
+      panel.classList.remove("hidden");
+      setTimeout(() => map.invalidateSize(), 50);
+    }
+
     function resetResultCard() {
       lastProcessedFile = null;
       document.getElementById("resultCard").classList.add("hidden");
@@ -668,34 +714,8 @@
       pill.className = "px-2.5 py-0.5 rounded-full text-xs font-semibold shrink-0";
     }
 
-    function renderFailedResultCard(file, errorMessage) {
-      lastProcessedFile = file;
-      document.getElementById("resultCard").classList.remove("hidden");
-      document.getElementById("resFileName").textContent = file ? `Document: ${file.name}` : "";
-      const errBanner = document.getElementById("resErrorBanner");
-      errBanner.textContent = errorMessage || "Scan failed. Enter the Survey No. below and click Re-Verify.";
-      errBanner.classList.remove("hidden");
-      document.getElementById("editSurvey").value = "";
-      document.getElementById("resVillage").textContent = "-";
-      document.getElementById("editOwner").value = "";
-      document.getElementById("resConf").textContent = "-";
-      document.getElementById("editOcrArea").value = "";
-      document.getElementById("resGisArea").textContent = "-";
-      document.getElementById("resDiff").textContent = "-";
-      document.getElementById("resOverlap").textContent = "-";
-      document.getElementById("resRemarks").textContent =
-        errorMessage || "Scan failed. Enter the Survey No. above (or below) and click Re-Verify.";
-      document.getElementById("resRawLines").textContent =
-        errorMessage && errorMessage.includes("OCR read:")
-          ? errorMessage.split("OCR read:")[1].trim()
-          : "(No usable text detected for this document)";
-
-      const pill = document.getElementById("statusPill");
-      pill.textContent = "SCAN_FAILED";
-      pill.className = "px-2.5 py-0.5 rounded-full text-xs font-semibold shrink-0 bg-rose-500/20 text-rose-400 border border-rose-500/40";
-    }
-
     function renderResultCard(data, fileName = "") {
+      hideScanErrorPanel();
       document.getElementById("resultCard").classList.remove("hidden");
       const errBanner = document.getElementById("resErrorBanner");
       errBanner.textContent = "";
@@ -774,6 +794,7 @@
       btn.textContent = "Scanning Document & Validating Geometry...";
       prog.classList.remove("hidden");
       resetResultCard();
+      hideScanErrorPanel();
 
       let successCount = 0;
       for (let i = 0; i < queuedFiles.length; i++) {
@@ -785,8 +806,7 @@
           await processSingleFile(f);
           successCount++;
         } catch (err) {
-          renderFailedResultCard(f, err.message);
-          showToast(`${f.name}: ${err.message}`, "error");
+          showScanErrorPanel(f, err.message);
         }
       }
 
