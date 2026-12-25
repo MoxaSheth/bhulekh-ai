@@ -176,9 +176,12 @@
 
       <!-- Editable Verification Report Card -->
       <div id="resultCard" class="hidden bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-lg space-y-3">
-        <div class="flex items-center justify-between">
-          <h3 class="text-sm font-semibold text-white">Verification Report (Review &amp; Edit)</h3>
-          <span id="statusPill" class="px-2.5 py-0.5 rounded-full text-xs font-semibold"></span>
+        <div class="flex items-center justify-between gap-2">
+          <div class="min-w-0">
+            <h3 class="text-sm font-semibold text-white">Verification Report (Review &amp; Edit)</h3>
+            <p id="resFileName" class="text-[11px] text-slate-400 truncate"></p>
+          </div>
+          <span id="statusPill" class="px-2.5 py-0.5 rounded-full text-xs font-semibold shrink-0"></span>
         </div>
 
         <div class="grid grid-cols-2 gap-2.5 text-xs bg-slate-950 p-3 rounded-lg border border-slate-800">
@@ -458,6 +461,7 @@
       document.getElementById("previewBox").classList.add("hidden");
       document.getElementById("queueList").classList.add("hidden");
       document.getElementById("fileValidationMsg").classList.add("hidden");
+      resetResultCard();
       revokeQueueUrls();
       if (lastPreviewUrl) {
         URL.revokeObjectURL(lastPreviewUrl);
@@ -483,6 +487,7 @@
         }
       }
       queuedFiles = valid;
+      resetResultCard();
       if (valid.length) setPreview(valid[0]);
     });
 
@@ -573,6 +578,7 @@
         queuedFiles = [file];
         document.getElementById("docFile").value = "";
         stopCamera();
+        resetResultCard();
         setPreview(file);
         showToast("Photo captured! You can rotate if needed or click Run OCR & Spatial Validation.", "success");
       }, "image/jpeg", 0.95);
@@ -634,12 +640,60 @@
       }
 
       lastProcessedFile = file;
-      renderResultCard(data);
+      renderResultCard(data, file.name);
       return data;
     }
 
-    function renderResultCard(data) {
+    function resetResultCard() {
+      lastProcessedFile = null;
+      document.getElementById("resultCard").classList.add("hidden");
+      document.getElementById("resFileName").textContent = "";
+      document.getElementById("editSurvey").value = "";
+      document.getElementById("resVillage").textContent = "-";
+      document.getElementById("editOwner").value = "";
+      document.getElementById("resConf").textContent = "-";
+      document.getElementById("editOcrArea").value = "";
+      document.getElementById("resGisArea").textContent = "-";
+      document.getElementById("resDiff").textContent = "-";
+      document.getElementById("resOverlap").textContent = "-";
+      document.getElementById("resRemarks").textContent = "";
+      document.getElementById("resRawLines").textContent = "";
+      const pill = document.getElementById("statusPill");
+      pill.textContent = "";
+      pill.className = "px-2.5 py-0.5 rounded-full text-xs font-semibold shrink-0";
+    }
+
+    function renderFailedResultCard(file, errorMessage) {
+      lastProcessedFile = file;
       document.getElementById("resultCard").classList.remove("hidden");
+      document.getElementById("resFileName").textContent = file ? `Document: ${file.name}` : "";
+      document.getElementById("editSurvey").value = "";
+      document.getElementById("resVillage").textContent = "-";
+      document.getElementById("editOwner").value = "";
+      document.getElementById("resConf").textContent = "-";
+      document.getElementById("editOcrArea").value = "";
+      document.getElementById("resGisArea").textContent = "-";
+      document.getElementById("resDiff").textContent = "-";
+      document.getElementById("resOverlap").textContent = "-";
+      document.getElementById("resRemarks").textContent =
+        errorMessage || "Scan failed. Enter the Survey No. above (or below) and click Re-Verify.";
+      document.getElementById("resRawLines").textContent =
+        errorMessage && errorMessage.includes("OCR read:")
+          ? errorMessage.split("OCR read:")[1].trim()
+          : "(No usable text detected for this document)";
+
+      const pill = document.getElementById("statusPill");
+      pill.textContent = "SCAN_FAILED";
+      pill.className = "px-2.5 py-0.5 rounded-full text-xs font-semibold shrink-0 bg-rose-500/20 text-rose-400 border border-rose-500/40";
+    }
+
+    function renderResultCard(data, fileName = "") {
+      document.getElementById("resultCard").classList.remove("hidden");
+      document.getElementById("resFileName").textContent = fileName
+        ? `Document: ${fileName}`
+        : lastProcessedFile
+        ? `Document: ${lastProcessedFile.name}`
+        : "";
       document.getElementById("editSurvey").value = data.survey_number || "";
       document.getElementById("resVillage").textContent = data.village_code || "-";
       document.getElementById("editOwner").value = data.owner_name || "";
@@ -658,13 +712,13 @@
       const status = data.validation_status || "UNKNOWN";
       pill.textContent = status;
       if (status === "VERIFIED") {
-        pill.className = "px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-500/20 text-emerald-400 border border-emerald-500/40";
+        pill.className = "px-2.5 py-0.5 rounded-full text-xs font-semibold shrink-0 bg-emerald-500/20 text-emerald-400 border border-emerald-500/40";
       } else if (status === "UNVERIFIED") {
-        pill.className = "px-2.5 py-0.5 rounded-full text-xs font-semibold bg-sky-500/20 text-sky-400 border border-sky-500/40";
+        pill.className = "px-2.5 py-0.5 rounded-full text-xs font-semibold shrink-0 bg-sky-500/20 text-sky-400 border border-sky-500/40";
       } else if (status === "NEEDS_REVIEW") {
-        pill.className = "px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-500/20 text-amber-400 border border-amber-500/40";
+        pill.className = "px-2.5 py-0.5 rounded-full text-xs font-semibold shrink-0 bg-amber-500/20 text-amber-400 border border-amber-500/40";
       } else {
-        pill.className = "px-2.5 py-0.5 rounded-full text-xs font-semibold bg-rose-500/20 text-rose-400 border border-rose-500/40";
+        pill.className = "px-2.5 py-0.5 rounded-full text-xs font-semibold shrink-0 bg-rose-500/20 text-rose-400 border border-rose-500/40";
       }
     }
 
@@ -708,6 +762,7 @@
       btn.disabled = true;
       btn.textContent = "Scanning Document & Validating Geometry...";
       prog.classList.remove("hidden");
+      resetResultCard();
 
       let successCount = 0;
       for (let i = 0; i < queuedFiles.length; i++) {
@@ -719,6 +774,7 @@
           await processSingleFile(f);
           successCount++;
         } catch (err) {
+          renderFailedResultCard(f, err.message);
           showToast(`${f.name}: ${err.message}`, "error");
         }
       }
