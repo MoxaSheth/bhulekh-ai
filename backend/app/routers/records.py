@@ -179,8 +179,8 @@ def scan_and_verify(  # plain def: OCR runs in a worker thread and does not free
                 )
                 VALUES (
                     :parcel_id, :document_type, :language_code,
-                    :owner_name, :owner_name, :owner_name,
-                    :area, :area, :confidence, CAST(:raw AS JSONB)
+                    :owner_name, :owner_name_local, :owner_name_english,
+                    :ocr_area_sqm, :ocr_extracted_area_sqm, :confidence, CAST(:raw AS JSONB)
                 )
                 RETURNING record_id
             """),
@@ -189,7 +189,10 @@ def scan_and_verify(  # plain def: OCR runs in a worker thread and does not free
                 "document_type": document_type[:50],
                 "language_code": lang,
                 "owner_name": owner_name,
-                "area": ocr_area_sqm or None,
+                "owner_name_local": owner_name,
+                "owner_name_english": owner_name,
+                "ocr_area_sqm": ocr_area_sqm or None,
+                "ocr_extracted_area_sqm": ocr_area_sqm or None,
                 "confidence": ocr_confidence,
                 "raw": json.dumps({"survey_number": survey_number, "lines": extracted_lines}),
             },
